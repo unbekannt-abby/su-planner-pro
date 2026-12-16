@@ -79,6 +79,7 @@
       passSalt: '',
       rememberUnlock: true,
       lastSyncAt: 0,
+      lastSyncError: '',
       pendingSync: false
     };
     try {
@@ -962,10 +963,13 @@
     if (!visual) {
       if (syncInFlight) visual = 'syncing';
       else if (!syncConfig.token) visual = 'idle';
+      else if (syncConfig.lastSyncError) visual = 'error';
       else if (syncConfig.pendingSync) visual = 'pending';
       else if (syncConfig.lastSyncAt) visual = 'synced';
       else visual = 'idle';
     }
+
+    if (statusEl) statusEl.style.color = visual === 'error' ? 'var(--danger)' : '';
 
     if (visual === 'syncing') {
       btn.classList.add('syncing');
@@ -981,8 +985,8 @@
       if (statusEl) statusEl.textContent = `有本地更改待上传 · 上次同步 ${formatSyncTime(syncConfig.lastSyncAt)}`;
     } else if (visual === 'error') {
       btn.classList.add('error');
-      label.textContent = '离线/失败';
-      if (statusEl) statusEl.textContent = `同步暂未成功（本地已保存） · 上次同步 ${formatSyncTime(syncConfig.lastSyncAt)}`;
+      label.textContent = '同步失败';
+      if (statusEl) statusEl.textContent = `同步失败：${syncConfig.lastSyncError || '请检查网络或 Token 配置（本地数据已保存）'}`;
     } else {
       label.textContent = '云同步';
       if (statusEl) statusEl.textContent = '未配置云同步（当前仅本地保存）';
@@ -1064,8 +1068,76 @@
     }
   }
 
-  function normalizedApiBase() {
-    return (syncConfig.apiBase || 'https://api.github.com').trim().replace(/\/+$/, '') || 'https://api.github.com';
+  function normalizeToken(raw) {
+    const cleaned = String(raw || '').trim().replace(/^['"`“”‘’]+|['"`“”‘’]+$/g, '').replace(/\s+/g, '');
+    if (cleaned && /[^\x21-\x7E]/.test(cleaned)) {
+      throw new Error('GitHub Token 包含非法字符或中文空格，请重新复制完整的 ghp_... / github_pat_...');
+    }
+    return cleaned;
+  }
+
+  function normalizeGistId(raw) {
+    let cleaned = String(raw || '').trim().replace(/^['"`“”‘’]+|['"`“”‘’]+$/g, '');
+    if (!cleaned) return '';
+    cleaned = cleaned.split('#')[0].split('?')[0].replace(/\/+$/, '');
+    if (/^https?:\/\//i.test(cleaned)) {
+      const parts = cleaned.split('/').filter(Boolean);
+      const hexSeg = parts.find(p => /^[0-9a-f]{20,64}$/i.test(p));
+      return hexSeg || parts[parts.length - 1] || '';
+    }
+    return cleaned.replace(/\s+/g, '');
+  }
+
+  function normalizedApiBase(rawBase) {
+    return (rawBase || syncConfig.apiBase || 'https://api.github.com').trim().replace(/\/+$/, '') || 'https://api.github.com';
+  }
+
+  async function fetchWithTimeout(url, options = {}, timeoutMs = 15000) {
+    if (typeof AbortController === 'undefined') return fetch(url, options);
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      return await fetch(url, { ...options, signal: controller.signal });
+    } catch (err) {
+      if (err && err.name === 'AbortError') {
+        throw new Error('连接云端超时（15秒），请检查网络/代理或配置国内反代地址');
+      }
+      throw err;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function diagnoseGitHubError(res, action, base) {
+    const bodyText = await res.text().catch(() => '');
+    let msg = '';
+    try {
+      const parsed = JSON.parse(bodyText);
+      if (parsed && parsed.message) msg = parsed.message;
+    } catch (e) {}
+    const scopes = res.headers?.get?.('x-oauth-scopes') || '';
+    const hasScopesHeader = !!scopes;
+    const hasGistScope = scopes.split(',').map(s => s.trim()).includes('gist');
+
+    if (res.status === 401) {
+      return 'HTTP 401：Token 无效、已过期或复制不完整，请重新生成勾选 gist 权限的 Token。';
+    }
+    if (res.status === 403) {
+      if (hasScopesHeader && !hasGistScope) {
+        return 'HTTP 403：当前 Token 缺少 gist 权限，请重新生成并勾选 gist。';
+      }
+      return `HTTP 403：无权限或请求被拒绝${msg ? '（' + msg + '）' : ''}。`;
+    }
+    if (res.status === 404) {
+      if (action === 'create') {
+        return 'HTTP 404：当前 Token 可能未勾选 gist 权限（Fine-grained PAT 请确认已开启 Account -> Gists 读写权限）。';
+      }
+      if (hasScopesHeader && !hasGistScope) {
+        return 'HTTP 404：当前 Token 未勾选 gist 权限，请重新生成并勾选 gist。';
+      }
+      return 'HTTP 404：找不到该 Gist 或无权访问（常见原因：1. Token 未勾选 gist；2. 浏览器登录的 GitHub 账号与该 Gist 所属账号不同——请把“私有 Gist ID”留空再点保存，即可自动为你当前账号新建一个私有 Gist）。';
+    }
+    return `云同步请求失败（HTTP ${res.status}）${msg ? '：' + msg : ''}`;
   }
 
   async function encodeRemotePayload(plainObj) {
@@ -1103,18 +1175,26 @@
     renderSyncUI('syncing');
 
     const base = normalizedApiBase();
-    const headers = {
-      Accept: 'application/vnd.github+json',
-      Authorization: `Bearer ${syncConfig.token}`,
-      'Content-Type': 'application/json'
-    };
-
     try {
+      const token = normalizeToken(syncConfig.token);
+      syncConfig.token = token;
+      syncConfig.gistId = normalizeGistId(syncConfig.gistId);
+      if ($('#syncGistIdInput')) $('#syncGistIdInput').value = syncConfig.gistId;
+
+      const readHeaders = {
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`
+      };
+      const writeHeaders = {
+        ...readHeaders,
+        'Content-Type': 'application/json'
+      };
+
       if (!syncConfig.gistId) {
         const envelope = await encodeRemotePayload(state);
-        const createRes = await fetch(`${base}/gists`, {
+        const createRes = await fetchWithTimeout(`${base}/gists`, {
           method: 'POST',
-          headers,
+          headers: writeHeaders,
           body: JSON.stringify({
             description: 'SuPlannerPro Encrypted Sync Data',
             public: false,
@@ -1122,26 +1202,24 @@
           })
         });
         if (!createRes.ok) {
-          const errText = await createRes.text().catch(() => '');
-          throw new Error(`创建私有 Gist 失败（HTTP ${createRes.status}）${errText ? '：' + errText.slice(0, 80) : ''}`);
+          throw new Error(await diagnoseGitHubError(createRes, 'create', base));
         }
         const created = await createRes.json();
         syncConfig.gistId = created.id;
         if ($('#syncGistIdInput')) $('#syncGistIdInput').value = created.id;
       } else {
-        const getRes = await fetch(`${base}/gists/${encodeURIComponent(syncConfig.gistId)}`, {
+        const getRes = await fetchWithTimeout(`${base}/gists/${encodeURIComponent(syncConfig.gistId)}?_t=${Date.now()}`, {
           method: 'GET',
-          headers,
-          cache: 'no-store'
+          headers: readHeaders
         });
         if (!getRes.ok) {
-          throw new Error(`读取私有 Gist 失败（HTTP ${getRes.status}），请检查 Token 或 Gist ID`);
+          throw new Error(await diagnoseGitHubError(getRes, 'get', base));
         }
         const gist = await getRes.json();
         const fileObj = gist.files && gist.files[GIST_FILENAME];
         let remoteRaw = fileObj ? fileObj.content : '';
         if (fileObj && fileObj.truncated && fileObj.raw_url) {
-          const rawRes = await fetch(fileObj.raw_url, { headers: { Authorization: `Bearer ${syncConfig.token}` }, cache: 'no-store' });
+          const rawRes = await fetchWithTimeout(fileObj.raw_url, { headers: { Authorization: `Bearer ${token}` } });
           if (rawRes.ok) remoteRaw = await rawRes.text();
         }
 
@@ -1160,74 +1238,92 @@
         }
 
         const envelope = await encodeRemotePayload(state);
-        const patchRes = await fetch(`${base}/gists/${encodeURIComponent(syncConfig.gistId)}`, {
+        const patchRes = await fetchWithTimeout(`${base}/gists/${encodeURIComponent(syncConfig.gistId)}`, {
           method: 'PATCH',
-          headers,
+          headers: writeHeaders,
           body: JSON.stringify({
             files: { [GIST_FILENAME]: { content: JSON.stringify(envelope) } }
           })
         });
         if (!patchRes.ok) {
-          throw new Error(`上传同步失败（HTTP ${patchRes.status}）`);
+          throw new Error(await diagnoseGitHubError(patchRes, 'patch', base));
         }
       }
 
       syncConfig.lastSyncAt = Date.now();
+      syncConfig.lastSyncError = '';
       syncConfig.pendingSync = false;
       lastAutoPullAt = Date.now();
       saveSyncConfig();
       renderSyncUI('synced');
       if (!silent) toast('同步成功', '本地与云端私有 Gist 已双向合并完成。', 'success', 2800);
     } catch (err) {
+      let friendlyMsg = err && err.message ? err.message : '请检查网络或 Token 配置（本地数据不受影响）。';
+      if (err && err.name === 'TypeError' && /fetch|network/i.test(friendlyMsg)) {
+        friendlyMsg = `无法连接 ${base}（网络被拦截、断网或代理未开启；本地数据已安全保存）。`;
+      }
       syncConfig.pendingSync = true;
+      syncConfig.lastSyncError = friendlyMsg;
       saveSyncConfig();
       renderSyncUI('error');
-      if (!silent) toast('云同步未完成', err.message || '请检查网络或 Token 配置（本地数据不受影响）。', 'danger', 5500);
+      if (!silent) toast('云同步失败', friendlyMsg, 'danger', 7000);
     } finally {
       syncInFlight = false;
     }
   }
 
   async function saveSyncSettingsAndSync() {
-    const token = $('#syncTokenInput').value.trim();
-    const gistId = $('#syncGistIdInput').value.trim();
-    const passphrase = $('#syncPassInput').value;
-    const apiBase = $('#syncApiBaseInput').value.trim() || 'https://api.github.com';
-    const lockEnabled = $('#lockEnabledToggle').checked;
+    try {
+      const token = normalizeToken($('#syncTokenInput').value);
+      const gistId = normalizeGistId($('#syncGistIdInput').value);
+      const passphrase = $('#syncPassInput').value;
+      const apiBase = normalizedApiBase($('#syncApiBaseInput').value);
+      const lockEnabled = $('#lockEnabledToggle').checked;
 
-    if (lockEnabled && !passphrase) {
-      toast('请先设置访问口令', '启用页面口令锁前，请先填写“访问口令 / 加密密码”。', 'danger', 3500);
-      $('#syncPassInput').focus();
-      return;
-    }
-    if (token && !passphrase) {
-      toast('建议填写加密口令', '未填口令时将以明文存入私有 Gist；可随时补填加密。', 'normal', 3800);
-    }
+      $('#syncTokenInput').value = token;
+      $('#syncGistIdInput').value = gistId;
 
-    syncConfig.token = token;
-    syncConfig.gistId = gistId;
-    syncConfig.passphrase = passphrase;
-    syncConfig.apiBase = apiBase.replace(/\/+$/, '') || 'https://api.github.com';
-    syncConfig.lockEnabled = lockEnabled;
+      if (lockEnabled && !passphrase) {
+        toast('请先设置访问口令', '启用页面口令锁前，请先填写“访问口令 / 加密密码”。', 'danger', 3500);
+        $('#syncPassInput').focus();
+        return;
+      }
+      if (token && !passphrase) {
+        toast('建议填写加密口令', '未填口令时将以明文存入私有 Gist；可随时补填加密。', 'normal', 3800);
+      }
 
-    if (passphrase) {
-      const { salt, hash } = await hashPassphrase(passphrase, syncConfig.passSalt || '');
-      syncConfig.passSalt = salt;
-      syncConfig.passHash = hash;
-      if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(UNLOCK_SESSION_KEY, '1');
-      if (syncConfig.rememberUnlock) localStorage.setItem(UNLOCK_LOCAL_KEY, '1');
-    } else {
-      syncConfig.passSalt = '';
-      syncConfig.passHash = '';
-    }
+      syncConfig.token = token;
+      syncConfig.gistId = gistId;
+      syncConfig.passphrase = passphrase;
+      syncConfig.apiBase = apiBase;
+      syncConfig.lockEnabled = lockEnabled;
+      syncConfig.lastSyncError = '';
 
-    saveSyncConfig();
-    renderSyncSettings();
-    if (token) {
-      await syncNow({ silent: false });
+      if (passphrase) {
+        const { salt, hash } = await hashPassphrase(passphrase, syncConfig.passSalt || '');
+        syncConfig.passSalt = salt;
+        syncConfig.passHash = hash;
+        if (typeof sessionStorage !== 'undefined') sessionStorage.setItem(UNLOCK_SESSION_KEY, '1');
+        if (syncConfig.rememberUnlock) localStorage.setItem(UNLOCK_LOCAL_KEY, '1');
+      } else {
+        syncConfig.passSalt = '';
+        syncConfig.passHash = '';
+      }
+
+      saveSyncConfig();
       renderSyncSettings();
-    } else {
-      toast('设置已保存', '已更新本地口令锁设置（尚未填写 GitHub Token）。', 'success', 2800);
+      if (token) {
+        await syncNow({ silent: false });
+        renderSyncSettings();
+      } else {
+        toast('设置已保存', '已更新本地口令锁设置（尚未填写 GitHub Token）。', 'success', 2800);
+      }
+    } catch (err) {
+      const msg = err && err.message ? err.message : '保存配置失败';
+      syncConfig.lastSyncError = msg;
+      saveSyncConfig();
+      renderSyncUI('error');
+      toast('配置有误', msg, 'danger', 6000);
     }
   }
 
@@ -1265,11 +1361,12 @@
       const cfg = JSON.parse(base64ToUtf8(b64));
       if (!cfg || !cfg.token || !cfg.gistId) throw new Error('缺少 Token 或 Gist ID');
 
-      syncConfig.token = String(cfg.token).trim();
-      syncConfig.gistId = String(cfg.gistId).trim();
+      syncConfig.token = normalizeToken(cfg.token);
+      syncConfig.gistId = normalizeGistId(cfg.gistId);
       syncConfig.passphrase = String(cfg.passphrase || '');
-      syncConfig.apiBase = String(cfg.apiBase || 'https://api.github.com').trim().replace(/\/+$/, '') || 'https://api.github.com';
+      syncConfig.apiBase = normalizedApiBase(cfg.apiBase);
       syncConfig.lockEnabled = !!cfg.lockEnabled;
+      syncConfig.lastSyncError = '';
       syncConfig.rememberUnlock = true;
 
       if (syncConfig.passphrase) {
@@ -1302,6 +1399,7 @@
       passSalt: '',
       rememberUnlock: true,
       lastSyncAt: 0,
+      lastSyncError: '',
       pendingSync: false
     };
     localStorage.removeItem(UNLOCK_LOCAL_KEY);
