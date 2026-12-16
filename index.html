@@ -1,0 +1,263 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+  <title>我的日程 Pro</title>
+  <link rel="manifest" href="manifest.json" />
+  <link rel="apple-touch-icon" href="assets/icon-192.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="我的日程 Pro" />
+  <meta name="theme-color" content="#7667e8" />
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div id="lockScreen" class="lock-screen hidden" role="dialog" aria-modal="true">
+    <div class="lock-card glass">
+      <div class="lock-head">
+        <div class="brand-mark">日</div>
+        <div>
+          <h2>我的日程 Pro</h2>
+          <p class="muted">请输入个人访问口令以解锁日程</p>
+        </div>
+      </div>
+      <form id="lockForm">
+        <label class="field wide">
+          <span>访问口令</span>
+          <input id="unlockPassInput" type="password" autocomplete="current-password" placeholder="输入你设置的个人口令" required />
+        </label>
+        <label class="lock-remember">
+          <input id="rememberUnlockCheck" type="checkbox" checked />
+          <span>在本设备记住解锁状态（下次免输）</span>
+        </label>
+        <div id="lockError" class="lock-error hidden"></div>
+        <button type="submit" class="primary-btn lock-submit">解锁进入</button>
+      </form>
+      <div class="lock-footer">
+        <button type="button" class="soft-btn compact-btn lock-secondary-btn" id="importConfigFromLockBtn">粘贴手机配置码导入</button>
+      </div>
+    </div>
+  </div>
+  <div id="app" class="app-shell">
+    <header class="topbar glass">
+      <div class="brand">
+        <div class="brand-mark">日</div>
+        <div>
+          <div class="brand-title">我的日程 <span>Pro</span></div>
+          <div class="brand-subtitle" id="todaySubtitle"></div>
+        </div>
+      </div>
+
+      <div class="nav-center">
+        <button class="icon-btn" id="prevBtn" title="上一段">‹</button>
+        <button class="period-btn" id="periodBtn"></button>
+        <button class="icon-btn" id="nextBtn" title="下一段">›</button>
+        <button class="soft-btn" id="todayBtn">今天</button>
+      </div>
+
+      <div class="top-actions">
+        <div class="search-wrap">
+          <span class="search-icon">⌕</span>
+          <input id="searchInput" type="search" placeholder="搜索日程..." autocomplete="off" />
+          <div id="searchResults" class="search-results glass hidden"></div>
+        </div>
+        <button class="soft-btn sync-pill" id="syncBtn" title="点击立即同步或配置云同步"><span class="sync-dot" id="syncDot"></span><span id="syncLabel">云同步</span></button>
+        <button class="soft-btn" id="themeBtn">皮肤</button>
+        <button class="icon-btn" id="settingsBtn" title="设置">⚙</button>
+      </div>
+    </header>
+
+    <main class="workspace">
+      <aside class="side-rail glass">
+        <button class="rail-btn active" data-view="month"><span class="rail-icon">▦</span><span>月历</span></button>
+        <button class="rail-btn" data-view="week"><span class="rail-icon">▥</span><span>周视图</span></button>
+        <button class="rail-btn" data-view="overview"><span class="rail-icon">≡</span><span>月总览</span></button>
+        <div class="rail-spacer"></div>
+        <button class="rail-btn" id="quickAddBtn"><span class="rail-icon">＋</span><span>新建</span></button>
+      </aside>
+
+      <section class="content-card glass" id="contentCard">
+        <div class="view-panel active" id="monthView">
+          <div class="weekday-row" id="weekdayRow"></div>
+          <div class="calendar-grid" id="calendarGrid"></div>
+        </div>
+
+        <div class="view-panel" id="weekView">
+          <div class="week-grid" id="weekGrid"></div>
+        </div>
+
+        <div class="view-panel" id="overviewView">
+          <div class="overview-wrap">
+            <div class="stat-grid" id="statGrid"></div>
+            <div class="overview-columns">
+              <div class="overview-card">
+                <div class="section-title-row"><h3>本月日程</h3><span id="overviewTaskCount" class="muted"></span></div>
+                <div id="overviewList" class="overview-list"></div>
+              </div>
+              <div class="overview-card">
+                <h3>分类分布</h3>
+                <div class="category-breakdown" id="categoryBreakdown"></div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <aside class="detail-panel glass">
+        <div class="detail-head">
+          <div>
+            <div class="eyebrow">已选择日期</div>
+            <h2 id="selectedDateTitle"></h2>
+            <div id="selectedDateMeta" class="muted"></div>
+          </div>
+          <button class="primary-btn compact" id="addTaskBtn">＋ 新增事项</button>
+        </div>
+
+        <div class="note-box">
+          <div class="section-title-row">
+            <label for="dayNote">当天备注</label>
+            <span id="noteCounter" class="muted">0/300</span>
+          </div>
+          <textarea id="dayNote" maxlength="300" placeholder="写下这一天的重点、提醒或备忘..." spellcheck="false"></textarea>
+        </div>
+
+        <div class="task-section">
+          <div class="section-title-row">
+            <h3>待办事项</h3>
+            <div class="filter-tabs" id="taskFilterTabs">
+              <button class="filter-tab active" data-filter="all">全部</button>
+              <button class="filter-tab" data-filter="pending">未完成</button>
+              <button class="filter-tab" data-filter="done">已完成</button>
+            </div>
+          </div>
+          <div class="task-list" id="taskList"></div>
+        </div>
+
+        <div class="detail-footer">
+          <span id="dayProgressText" class="muted"></span>
+          <div class="progress-track"><div id="dayProgressBar" class="progress-bar"></div></div>
+        </div>
+      </aside>
+    </main>
+
+    <footer class="statusbar glass">
+      <div><span class="status-dot"></span><span id="saveStatus">数据已保存在本地</span></div>
+      <div class="status-right"><span id="monthSummary"></span><span class="divider"></span><span id="themeName"></span></div>
+    </footer>
+  </div>
+
+  <div class="modal-backdrop hidden" id="taskModalBackdrop">
+    <div class="modal glass" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div><div class="eyebrow" id="taskModalEyebrow">新增事项</div><h2 id="taskModalTitle">安排日程</h2></div>
+        <button class="icon-btn" data-close="task">×</button>
+      </div>
+      <form id="taskForm">
+        <input type="hidden" id="taskId" />
+        <label class="field wide"><span>事项内容</span><input id="taskTitle" maxlength="80" required placeholder="例如：健身40分钟 / 整理简历 / 复盘数据" /></label>
+        <div class="form-grid">
+          <label class="field"><span>日期</span><input id="taskDate" type="date" required /></label>
+          <label class="field"><span>时间</span><input id="taskTime" type="time" /></label>
+          <label class="field"><span>分类</span><select id="taskCategory"></select></label>
+          <label class="field"><span>提醒</span>
+            <select id="taskReminder">
+              <option value="none">不提醒</option>
+              <option value="0">到点提醒</option>
+              <option value="10">提前 10 分钟</option>
+              <option value="30">提前 30 分钟</option>
+              <option value="60">提前 1 小时</option>
+              <option value="1440">提前 1 天</option>
+            </select>
+          </label>
+        </div>
+        <label class="toggle-row"><input id="taskImportant" type="checkbox" /><span class="toggle-ui"></span><span>设为重要事项（红色强调）</span></label>
+        <div class="modal-actions">
+          <button type="button" class="danger-link hidden" id="deleteTaskBtn">删除事项</button>
+          <div class="actions-spacer"></div>
+          <button type="button" class="soft-btn" data-close="task">取消</button>
+          <button type="submit" class="primary-btn">保存事项</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="themeModalBackdrop">
+    <div class="modal theme-modal glass" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div><div class="eyebrow">外观设置</div><h2>选择皮肤</h2></div>
+        <button class="icon-btn" data-close="theme">×</button>
+      </div>
+      <div class="theme-grid" id="themeGrid"></div>
+      <div class="modal-actions"><div class="muted">所有皮肤均为本地素材，不需要联网。</div><div class="actions-spacer"></div><button class="soft-btn" data-close="theme">完成</button></div>
+    </div>
+  </div>
+
+  <div class="modal-backdrop hidden" id="settingsModalBackdrop">
+    <div class="modal glass" role="dialog" aria-modal="true">
+      <div class="modal-head">
+        <div><div class="eyebrow">本地设置</div><h2>设置与数据</h2></div>
+        <button class="icon-btn" data-close="settings">×</button>
+      </div>
+      <div class="settings-list">
+        <div class="setting-row">
+          <div><strong>桌面提醒</strong><p>APP 打开时，在事项到期前弹出提醒；允许浏览器通知后可显示系统通知。</p></div>
+          <label class="switch"><input id="notificationToggle" type="checkbox"><span></span></label>
+        </div>
+        <div class="setting-row">
+          <div><strong>周起始日</strong><p>决定月历和周视图从星期一还是星期日开始。</p></div>
+          <select id="weekStartSelect" class="compact-select"><option value="1">星期一</option><option value="0">星期日</option></select>
+        </div>
+        <div class="setting-block">
+          <div class="setting-block-head">
+            <div><strong>分类管理</strong><p>支持新增、改名、改色或删除分类；删除后该分类下的事项将归入“其他”。</p></div>
+            <button type="button" class="soft-btn compact-btn" id="resetCategoriesBtn">恢复默认</button>
+          </div>
+          <div class="category-manager-list" id="categoryManagerList"></div>
+          <div class="category-add-row">
+            <input type="color" id="newCatColor" class="cat-color-input" value="#5C7CFA" title="选择颜色" />
+            <input type="text" id="newCatName" class="cat-name-input" maxlength="12" placeholder="输入新分类名称（如：长远规划）" />
+            <button type="button" class="soft-btn compact-btn" id="addCategoryBtn">＋ 添加</button>
+          </div>
+        </div>
+        <div class="setting-block">
+          <div class="setting-block-head">
+            <div>
+              <strong>云同步与隐私锁（GitHub 私有 Gist）</strong>
+              <p id="cloudSyncStatus">未配置云同步（当前仅本地保存）</p>
+            </div>
+            <button type="button" class="soft-btn compact-btn hidden" id="lockNowBtn">立即锁定</button>
+          </div>
+          <div class="sync-form-grid">
+            <label class="field"><span>GitHub Token</span><input id="syncTokenInput" type="password" autocomplete="off" placeholder="仅需 Gists 读写权限的 PAT" /></label>
+            <label class="field"><span>私有 Gist ID</span><input id="syncGistIdInput" type="text" autocomplete="off" placeholder="留空则首次同步自动创建" /></label>
+            <label class="field"><span>访问口令 / 加密密码</span><input id="syncPassInput" type="password" autocomplete="new-password" placeholder="用于端到端 AES-256 加密与锁屏" /></label>
+            <label class="field"><span>API 地址（国内反代可选）</span><input id="syncApiBaseInput" type="url" autocomplete="off" placeholder="默认 https://api.github.com" /></label>
+          </div>
+          <label class="toggle-row sync-lock-toggle"><input id="lockEnabledToggle" type="checkbox" /><span class="toggle-ui"></span><span>启用页面口令锁（保护隐私日程）</span></label>
+          <div class="sync-actions-row">
+            <button type="button" class="primary-btn compact-btn" id="saveAndSyncBtn">保存并立即同步</button>
+            <button type="button" class="soft-btn compact-btn" id="copySetupCodeBtn">复制手机配置码</button>
+            <button type="button" class="soft-btn compact-btn" id="importSetupCodeBtn">导入配置码</button>
+            <button type="button" class="danger-link compact-link" id="clearSyncConfigBtn">断开云同步</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <div><strong>备份日程</strong><p>导出完整 JSON 文件，换电脑或重装浏览器时可恢复。</p></div>
+          <button class="soft-btn" id="exportBtn">导出备份</button>
+        </div>
+        <div class="setting-row">
+          <div><strong>恢复备份</strong><p>从之前导出的 JSON 文件恢复。恢复前会自动保存当前数据。</p></div>
+          <button class="soft-btn" id="importBtn">导入备份</button>
+          <input id="importFile" type="file" accept="application/json,.json" hidden />
+        </div>
+      </div>
+      <div class="modal-actions"><div class="muted">数据仅存储在这台电脑的浏览器本地空间。</div><div class="actions-spacer"></div><button class="primary-btn" data-close="settings">完成</button></div>
+    </div>
+  </div>
+
+  <div id="toastStack" class="toast-stack"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

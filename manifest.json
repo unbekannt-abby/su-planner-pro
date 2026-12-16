@@ -1,0 +1,24 @@
+{
+  "name": "我的日程 Pro",
+  "short_name": "日程Pro",
+  "description": "个人日程、2027 规划与多端加密同步看板",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#e9edff",
+  "theme_color": "#7667e8",
+  "icons": [
+    {
+      "src": "assets/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "assets/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
